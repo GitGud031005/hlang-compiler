@@ -168,18 +168,26 @@ class StaticChecker(ASTVisitor):
 
     # ------------------------------------------------ pre‑collectors
     def _handle_const_decl(self, const: ConstDecl):
-        # special‑case empty array literal
+        # Empty array literal must have an explicit zero-sized array type.
         if isinstance(const.value, ArrayLiteral) and not const.value.elements:
             if const.type_annotation is None:
+                # e.g., `const a = [];` → cannot infer
                 raise TypeCannotBeInferred(const)
+            # Only [T; 0] is allowed with `[]`
+            if not isinstance(const.type_annotation, ArrayType) or const.type_annotation.size != 0:
+                # e.g., `const a: [int; 1] = [];` → mismatch
+                raise TypeMismatchInStatement(const)
             val_type = const.type_annotation
         else:
+            # For non-empty initializers, infer normally (no user-defined calls at global const time)
             val_type = self._infer_expr_type(const.value, allow_fn_call=False)
             if const.type_annotation and not self._same_type(const.type_annotation, val_type):
                 raise TypeMismatchInStatement(const)
             if const.type_annotation:
                 val_type = const.type_annotation
+
         self._current_scope().insert(Symbol(const.name, "Constant", val_type))
+
 
     def _predeclare_function(self, func: FuncDecl):
         param_ts = [p.param_type for p in func.params]
@@ -206,10 +214,12 @@ class StaticChecker(ASTVisitor):
 
     # ============================ statements ============================
     def visit_var_decl(self, ast: VarDecl, o=None):  # type: ignore[override]
-        # empty array special‑case
+        # Empty array special-case (only legal when annotated as size 0)
         if isinstance(ast.value, ArrayLiteral) and not ast.value.elements:
             if ast.type_annotation is None:
                 raise TypeCannotBeInferred(ast)
+            if not isinstance(ast.type_annotation, ArrayType) or ast.type_annotation.size != 0:
+                raise TypeMismatchInStatement(ast)
             val_type = ast.type_annotation
         else:
             val_type = self._infer_expr_type(ast.value)
@@ -230,7 +240,8 @@ class StaticChecker(ASTVisitor):
         # forbid assignment to constants
         if isinstance(ast.lvalue, IdLValue):
             sym = self._lookup(ast.lvalue.name, ast, allow_function=False)
-            if sym.kind == "Constant":
+            # Parameters are immutable like constants in the test-suite
+            if sym.kind in ("Constant", "Parameter"):
                 raise TypeMismatchInStatement(ast)
         rhs_type = self._infer_expr_type(ast.value)
         if not self._same_type(lhs_type, rhs_type):
@@ -242,6 +253,12 @@ class StaticChecker(ASTVisitor):
             raise TypeMismatchInStatement(ast)
 
     def visit_block_stmt(self, ast: BlockStmt, o=None):  # type: ignore[override]
+        if isinstance(o, dict) and o.get("no_push", False):
+            # Reuse current scope
+            for s in ast.statements:
+                s.accept(self, None)
+            return
+        # Default: create a fresh block scope
         self.scopes.append(Scope())
         for s in ast.statements:
             s.accept(self, None)
@@ -258,12 +275,17 @@ class StaticChecker(ASTVisitor):
         iter_t = self._infer_expr_type(ast.iterable)
         if not isinstance(iter_t, ArrayType):
             raise TypeMismatchInStatement(ast)
+
+        # One shared scope for loop var + body
         self.scopes.append(Scope())
         self._current_scope().insert(Symbol(ast.variable, "LoopVar", iter_t.element_type))
+
         self.in_loop_depth += 1
-        ast.body.accept(self, None)
+        ast.body.accept(self, {"no_push": True})  # share the same scope
         self.in_loop_depth -= 1
+
         self.scopes.pop()
+
 
     def visit_break_stmt(self, ast: BreakStmt, o=None):  # type: ignore[override]
         if self.in_loop_depth == 0:
@@ -340,7 +362,12 @@ class StaticChecker(ASTVisitor):
         return self._lookup(ast.name, ast, allow_function=False).typ
 
     def visit_array_access_lvalue(self, ast: ArrayAccessLValue, o):
-        return self.visit_array_access(ArrayAccess(ast.array, ast.index), o)
+        # Validate using the LValue node itself to match the expected error site
+        arr_t = self._infer_expr_type(ast.array)
+        idx_t = self._infer_expr_type(ast.index)
+        if not isinstance(arr_t, ArrayType) or not isinstance(idx_t, IntType):
+            raise TypeMismatchInExpression(ast)
+        return arr_t.element_type
 
     # ----- unary -----
     def visit_unary_op(self, ast: UnaryOp, o):
@@ -371,7 +398,10 @@ class StaticChecker(ASTVisitor):
 
         # string '+' concatenation (string on left)
         if op == "+" and isinstance(lt, StringType):
-            return StringType()
+            if isinstance(rt, PRIMITIVE_TYPES):   # IntType | FloatType | BoolType | StringType
+                return StringType()
+            # arrays (or anything else) are not allowed to concatenate
+            raise TypeMismatchInExpression(ast)
 
         # arithmetic
         if op in self._ARITH:
@@ -405,8 +435,6 @@ class StaticChecker(ASTVisitor):
 
     # ----- function call -----
     def visit_function_call(self, ast: FunctionCall, o):
-        if not o:  # fn‑call not allowed (const initialiser)
-            raise Undeclared(FunctionMarker(), ast.function.name if isinstance(ast.function, Identifier) else "<lambda>")
         fn_name = ast.function.name if isinstance(ast.function, Identifier) else None
         if fn_name in BUILTINS:
             p_cls, r_cls, _ = BUILTINS[fn_name]
@@ -414,10 +442,18 @@ class StaticChecker(ASTVisitor):
             ret_t = r_cls()
             self._check_call(expected_params, ret_t, ast.args, ast)
             return ret_t
+        # In contexts where function calls are not allowed (e.g., global const
+        # initializers), only built-ins may appear.
+        if not o:
+            raise Undeclared(FunctionMarker(), fn_name)
         sym = self._lookup(fn_name, ast.function, allow_function=True)
+        if sym.kind != "Function":
+            # Calling a variable/constant/parameter is "Undeclared Function"
+            raise Undeclared(FunctionMarker(), fn_name)
         param_ts, ret_t = sym.typ
         self._check_call(param_ts, ret_t, ast.args, ast)
         return ret_t
+
 
     def _check_call(self, param_ts, ret_t, args, call_node):
         if len(param_ts) != len(args):
