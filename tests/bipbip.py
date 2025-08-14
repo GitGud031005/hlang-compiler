@@ -710,7 +710,7 @@ func main() -> void {
     a[1] = 1; // const
 }
 """
-    expected = "Static checking passed"
+    expected = TypeMismatchInStatement(Assignment(ArrayAccessLValue(Identifier("a"), IntegerLiteral(1)), IntegerLiteral(1)))
     assert Checker(source).check_from_source() == str(expected)
 
 def test_072():
@@ -721,7 +721,7 @@ func main() -> void {
     a[1][1] = 1; // const
 }
 """
-    expected = "Static checking passed"
+    expected = TypeMismatchInStatement(Assignment(ArrayAccessLValue(ArrayAccess(Identifier("a"), IntegerLiteral(1)), IntegerLiteral(1)), IntegerLiteral(1)))
     assert Checker(source).check_from_source() == str(expected)
 
 def test_073():
@@ -1082,19 +1082,19 @@ func main() -> void {
     expected = TypeMismatchInExpression(BinaryOp(IntegerLiteral(1), "%", FloatLiteral(2.0)))
     assert Checker(source).check_from_source() == str(expected)
 
-# def test_106():
-#     source = """
-# func main() -> void {
-#     let a: bool = 1 == 1;
-#     let b: bool = 1.0 != 1.0;
-#     let c: bool = 1 == 1.0;
-#     let d: bool = 1.0 != 1;
-#     let e: bool = "a" != "b";
-#     let f: bool = true == false;
-# }
-# """
-#     expected = "Static checking passed"
-#     assert Checker(source).check_from_source() == str(expected)
+def test_106():
+    source = """
+func main() -> void {
+    let a: bool = 1 == 1;
+    let b: bool = 1.0 != 1.0;
+    let c: bool = 1 == 1.0;
+    let d: bool = 1.0 != 1;
+    let e: bool = "a" != "b";
+    let f: bool = true == false;
+}
+"""
+    expected = "Type Mismatch In Expression: BinaryOp(IntegerLiteral(1), ==, FloatLiteral(1.0))"
+    assert Checker(source).check_from_source() == str(expected)
 
 def test_107():
     source = """
@@ -1536,50 +1536,50 @@ func main() -> void {
     let b = TIEN();
 }
 """
-    expected = TypeMismatchInExpression(FunctionCall(Identifier("TIEN"), []))
+    expected = TypeMismatchInStatement(VarDecl("b", None, FunctionCall(Identifier("TIEN"), [])))
     assert Checker(source).check_from_source() == str(expected)
 
-# def test_150():
-#     source = """
-# func TIEN() -> void {}
-# func main() -> void {
-#     print("a");
-#     print(1);
-# }
-# """
-#     expected = TypeMismatchInStatement(ExprStmt(FunctionCall(Identifier("print"), [IntegerLiteral(1)])))
-#     assert Checker(source).check_from_source() == str(expected)
+def test_150():
+    source = """
+func TIEN() -> void {}
+func main() -> void {
+    print("a");
+    print(1);
+}
+"""
+    expected = TypeMismatchInStatement(ExprStmt(FunctionCall(Identifier("print"), [IntegerLiteral(1)])))
+    assert Checker(source).check_from_source() == str(expected)
 
-# def test_151():
-#     source = """
-# func TIEN(a: int) -> void {}
-# func main() -> void {
-#     TIEN(1);
-#     TIEN(1.2);
-# }
-# """
-#     expected = TypeMismatchInStatement(ExprStmt(FunctionCall(Identifier("TIEN"), [FloatLiteral(1.2)])))
-#     assert Checker(source).check_from_source() == str(expected)
+def test_151():
+    source = """
+func TIEN(a: int) -> void {}
+func main() -> void {
+    TIEN(1);
+    TIEN(1.2);
+}
+"""
+    expected = TypeMismatchInStatement(ExprStmt(FunctionCall(Identifier("TIEN"), [FloatLiteral(1.2)])))
+    assert Checker(source).check_from_source() == str(expected)
 
-# def test_152():
-#     source = """
-# func TIEN(a: int) -> void {}
-# func main() -> void {
-#     TIEN();
-# }
-# """
-#     expected = TypeMismatchInStatement(ExprStmt(FunctionCall(Identifier("TIEN"), [])))
-#     assert Checker(source).check_from_source() == str(expected)
+def test_152():
+    source = """
+func TIEN(a: int) -> void {}
+func main() -> void {
+    TIEN();
+}
+"""
+    expected = TypeMismatchInStatement(ExprStmt(FunctionCall(Identifier("TIEN"), [])))
+    assert Checker(source).check_from_source() == str(expected)
 
-# def test_153():
-#     source = """
-# func TIEN(a: int) -> void {}
-# func main() -> void {
-#     TIEN(1,2);
-# }
-# """
-#     expected = TypeMismatchInStatement(ExprStmt(FunctionCall(Identifier("TIEN"), [IntegerLiteral(1), IntegerLiteral(2)])))
-#     assert Checker(source).check_from_source() == str(expected)
+def test_153():
+    source = """
+func TIEN(a: int) -> void {}
+func main() -> void {
+    TIEN(1,2);
+}
+"""
+    expected = TypeMismatchInStatement(ExprStmt(FunctionCall(Identifier("TIEN"), [IntegerLiteral(1), IntegerLiteral(2)])))
+    assert Checker(source).check_from_source() == str(expected)
 
 
 def test_154():
@@ -1588,7 +1588,7 @@ func main() -> void {
     1 + "A";
 }
 """
-    expected = TypeMismatchInExpression(BinaryOp(IntegerLiteral(1), "+", StringLiteral('A')))
+    expected = TypeMismatchInStatement(ExprStmt(BinaryOp(IntegerLiteral(1), '+', StringLiteral('A'))))
     assert Checker(source).check_from_source() == str(expected)
 
 def test_155():
@@ -1812,7 +1812,7 @@ func main() -> void {
     let d: string = "1" >> print;
 }
 """
-    expected = TypeMismatchInExpression(BinaryOp(StringLiteral('1'), ">>", Identifier("print")))
+    expected = TypeMismatchInStatement(VarDecl("d", StringType(), BinaryOp(StringLiteral('1'), ">>", Identifier("print"))))
     assert Checker(source).check_from_source() == str(expected)
 
 def test_175():
@@ -1887,7 +1887,7 @@ func main() -> void {
     let b: int = 2 >> A >> B(1);
 }
 """
-    expected = TypeMismatchInExpression(BinaryOp(BinaryOp(IntegerLiteral(2), ">>", Identifier("A")), ">>", FunctionCall(Identifier("B"), [IntegerLiteral(1)])))
+    expected = TypeMismatchInStatement(VarDecl("b", IntType(), BinaryOp(BinaryOp(IntegerLiteral(2), ">>", Identifier("A")), ">>", FunctionCall(Identifier("B"), [IntegerLiteral(1)]))))
     assert Checker(source).check_from_source() == str(expected)
 
 def test_181():
@@ -1960,17 +1960,17 @@ func main() -> void {
     assert Checker(source).check_from_source() == str(expected)
 
 
-# def test_187():
-#     source = """
-# func A(a: int, b: int) -> void {return ;}
-# func B(a: int) -> int {return 1;}
+def test_187():
+    source = """
+func A(a: int, b: int) -> void {return ;}
+func B(a: int) -> int {return 1;}
 
-# func main() -> void {
-#     "s" >> A(2);
-# }
-# """
-#     expected = TypeMismatchInStatement(ExprStmt(BinaryOp(StringLiteral('s'), ">>", FunctionCall(Identifier("A"), [IntegerLiteral(2)]))))
-#     assert Checker(source).check_from_source() == str(expected)
+func main() -> void {
+    "s" >> A(2);
+}
+"""
+    expected = TypeMismatchInStatement(ExprStmt(BinaryOp(StringLiteral('s'), ">>", FunctionCall(Identifier("A"), [IntegerLiteral(2)]))))
+    assert Checker(source).check_from_source() == str(expected)
 
 def test_188():
     source = """
@@ -2065,7 +2065,7 @@ func main() -> void {
     expected = TypeMismatchInStatement(Assignment(IdLValue("a"), ArrayLiteral([IntegerLiteral(1), IntegerLiteral(3)])))
     assert Checker(source).check_from_source() == str(expected)
 
-def test_196():
+def test_1966():
     source = """
 func foo(a: [int; 2]) -> void {
     a[1] = 2;
@@ -2073,7 +2073,7 @@ func foo(a: [int; 2]) -> void {
 }
 func main() -> void {}
 """
-    expected = TypeMismatchInStatement(Assignment(IdLValue("a"), ArrayLiteral([IntegerLiteral(1), IntegerLiteral(3)])))
+    expected = TypeMismatchInStatement(Assignment(ArrayAccessLValue(Identifier("a"), IntegerLiteral(1)), IntegerLiteral(2)))
     assert Checker(source).check_from_source() == str(expected)
 
 def test_197():
@@ -2084,13 +2084,13 @@ func main() -> void {}
     expected = TypeCannotBeInferred(ConstDecl("a", None, ArrayLiteral([])))
     assert Checker(source).check_from_source() == str(expected)
 
-# def test_198():
-#     source = """
-# const a: [int, 0] = [];
-# func main() -> void {}
-# """
-#     expected = 'Static checking passed'
-#     assert Checker(source).check_from_source() == str(expected)
+def test_198():
+    source = """
+const a: [int; 0] = [];
+func main() -> void {}
+"""
+    expected = 'Static checking passed'
+    assert Checker(source).check_from_source() == str(expected)
 
 def test_199():
     source = """
@@ -2169,5 +2169,5 @@ func main() -> void {
     let a:string = 1 + "S";
 }
 """
-    expected =  TypeMismatchInExpression(BinaryOp(IntegerLiteral(1), "+", StringLiteral('S')))
+    expected =  "Static checking passed"
     assert Checker(source).check_from_source() == str(expected)
