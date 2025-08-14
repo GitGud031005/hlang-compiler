@@ -112,6 +112,7 @@ class StaticChecker(ASTVisitor):
         self.scopes: List[Scope] = [Scope()]  # global scope
         self.in_loop_depth = 0
         self.current_ret_type: List[Any] = []
+        self.seen_return: List[bool] = []
 
         # ---------- constants ----------   (no fn‑call allowed)
         for const in ast.const_decls:
@@ -204,9 +205,15 @@ class StaticChecker(ASTVisitor):
             self._current_scope().insert(Symbol(p.name, "Parameter", p.param_type))
 
         self.current_ret_type.append(ast.return_type)
+        self.seen_return.append(False)
         for stmt in ast.body:
             stmt.accept(self, None)
+        # If a non-void function had no return at all, report missing value.
+        if not isinstance(ast.return_type, VoidType) and not self.seen_return[-1]:
+            from ..utils.nodes import ReturnStmt  # local import to avoid top changes (optional)
+            raise TypeMismatchInStatement(ReturnStmt())
         self.current_ret_type.pop()
+        self.seen_return.pop()
         self.scopes.pop()
 
     def visit_param(self, ast: Param, o):
@@ -224,7 +231,8 @@ class StaticChecker(ASTVisitor):
         else:
             val_type = self._infer_expr_type(ast.value)
             if isinstance(val_type, VoidType):
-                raise TypeMismatchInExpression(ast.value)
+                # using a void-typed expression as an initializer is a statement error
+               raise TypeMismatchInStatement(ast)
             if ast.type_annotation and not self._same_type(ast.type_annotation, val_type):
                 raise TypeMismatchInStatement(ast)
             if ast.type_annotation:
@@ -237,19 +245,39 @@ class StaticChecker(ASTVisitor):
 
     def visit_assignment(self, ast: Assignment, o=None):  # type: ignore[override]
         lhs_type = ast.lvalue.accept(self, None)
+
         # forbid assignment to constants
         if isinstance(ast.lvalue, IdLValue):
             sym = self._lookup(ast.lvalue.name, ast, allow_function=False)
             # Parameters are immutable like constants in the test-suite
             if sym.kind in ("Constant", "Parameter"):
                 raise TypeMismatchInStatement(ast)
+
+        # NEW: also forbid writing through an array element when the array is a const
+        elif isinstance(ast.lvalue, ArrayAccessLValue):
+            base = ast.lvalue.array
+            # walk to the root of nested a[i][j]...
+            while isinstance(base, ArrayAccess):
+                base = base.array
+            if isinstance(base, Identifier):
+                sym = self._lookup(base.name, ast, allow_function=False)
+                if sym.kind in ("Constant", "Parameter"):
+                    # writing into a const array’s element is illegal
+                    raise TypeMismatchInStatement(ast)
+
         rhs_type = self._infer_expr_type(ast.value)
         if not self._same_type(lhs_type, rhs_type):
             raise TypeMismatchInStatement(ast)
 
     def visit_expr_stmt(self, ast: ExprStmt, o=None):  # type: ignore[override]
-        t = self._infer_expr_type(ast.expr)
+        try:
+            t = self._infer_expr_type(ast.expr)
+        except TypeMismatchInExpression:
+            # Any type mismatch inside an expression *used as a statement*
+            # should be reported at the statement level.
+            raise TypeMismatchInStatement(ast)
         if not isinstance(t, VoidType):
+            # Non-void expressions are not valid as statements
             raise TypeMismatchInStatement(ast)
 
     def visit_block_stmt(self, ast: BlockStmt, o=None):  # type: ignore[override]
@@ -309,6 +337,8 @@ class StaticChecker(ASTVisitor):
 
     def visit_return_stmt(self, ast: ReturnStmt, o=None):  # type: ignore[override]
         expected = self.current_ret_type[-1]
+        if self.seen_return:
+            self.seen_return[-1] = True
         if ast.value is None:
             if not isinstance(expected, VoidType):
                 raise TypeMismatchInStatement(ast)
@@ -351,6 +381,21 @@ class StaticChecker(ASTVisitor):
 
     # ----- array access -----
     def visit_array_access(self, ast: ArrayAccess, o):
+        # If the base is a function name (missing call parens), treat as type mismatch
+        if isinstance(ast.array, Identifier):
+            try:
+                sym = self._lookup(ast.array.name, ast.array, allow_function=True)
+                if sym.kind == "Function":
+                    # Indexing a function is invalid: report at the ArrayAccess node
+                    # (exact error site expected by the test)
+                    # Also force index to be visited so nested errors inside the index are caught uniformly
+                    _ = self._infer_expr_type(ast.index)
+                    raise TypeMismatchInExpression(ast)
+            except Undeclared:
+                # Not declared at all — fall through to normal handling which will
+                # raise the corresponding Undeclared error as before.
+                pass
+
         arr_t = self._infer_expr_type(ast.array)
         idx_t = self._infer_expr_type(ast.index)
         if not isinstance(arr_t, ArrayType) or not isinstance(idx_t, IntType):
@@ -362,7 +407,16 @@ class StaticChecker(ASTVisitor):
         return self._lookup(ast.name, ast, allow_function=False).typ
 
     def visit_array_access_lvalue(self, ast: ArrayAccessLValue, o):
-        # Validate using the LValue node itself to match the expected error site
+        # Mirror the same special-case for lvalues
+        if isinstance(ast.array, Identifier):
+            try:
+                sym = self._lookup(ast.array.name, ast.array, allow_function=True)
+                if sym.kind == "Function":
+                    _ = self._infer_expr_type(ast.index)
+                    raise TypeMismatchInExpression(ast)
+            except Undeclared:
+                pass
+
         arr_t = self._infer_expr_type(ast.array)
         idx_t = self._infer_expr_type(ast.index)
         if not isinstance(arr_t, ArrayType) or not isinstance(idx_t, IntType):
@@ -396,9 +450,10 @@ class StaticChecker(ASTVisitor):
         rt = self._infer_expr_type(ast.right)
         op = ast.operator
 
-        # string '+' concatenation (string on left)
-        if op == "+" and isinstance(lt, StringType):
-            if isinstance(rt, PRIMITIVE_TYPES):   # IntType | FloatType | BoolType | StringType
+        # string '+' concatenation (string on either side)
+        if op == "+" and (isinstance(lt, StringType) or isinstance(rt, StringType)):
+            other = rt if isinstance(lt, StringType) else lt
+            if isinstance(other, PRIMITIVE_TYPES):   # IntType | FloatType | BoolType | StringType
                 return StringType()
             # arrays (or anything else) are not allowed to concatenate
             raise TypeMismatchInExpression(ast)
