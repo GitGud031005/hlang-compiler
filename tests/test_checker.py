@@ -1374,3 +1374,30 @@ func main() -> void {
     expected = "Type Mismatch In Statement: Assignment(ArrayAccessLValue(Identifier(arr), Identifier(i)), Identifier(value))"
     assert Checker(source).check_from_source() == expected
 
+def test_123():
+    """Valid minimal program passes static checking"""
+    source = """
+const x = 0;
+func main() -> void {
+    let x = x + 1;
+}
+"""
+    expected = "Static checking passed"
+    assert Checker(source).check_from_source() == expected
+
+def test_124():
+    """Valid minimal program passes static checking"""
+    source = """
+const x = 0;
+func a() -> void {
+    let a = 0;
+    let b = c;
+    let c = a;
+}
+func maiN() -> void {
+    let x = x + 1;
+}
+"""
+    expected = "No Entry Point"
+    assert Checker(source).check_from_source() == expected
+
